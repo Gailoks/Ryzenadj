@@ -23,23 +23,20 @@ static void getcpuid(unsigned int CPUInfo[4], unsigned int InfoType)
 #endif
 }
 
-static enum ryzen_family cpuid_family = WAIT_FOR_LOAD;
-
-static enum ryzen_family cpuid_load_family()
+enum ryzen_family cpuid_get_family(void)
 {
     uint32_t regs[4];
     int family, model;
-    char vendor[4 * 4];
+    char vendor[12];
 
     getcpuid(regs, 0);
 
-    /* Hack Alert! Put into str buffer */
-    *(uint32_t *) &vendor[0] = regs[1];
-    *(uint32_t *) &vendor[4] = regs[3];
-    *(uint32_t *) &vendor[8] = regs[2];
+    memcpy(vendor, &regs[1], 4);
+    memcpy(vendor + 4, &regs[3], 4);
+    memcpy(vendor + 8, &regs[2], 4);
 
-    if (strncmp(vendor, CPUID_VENDOR_AMD, strlen(CPUID_VENDOR_AMD))) {
-        printf("Not AMD processor, must be kidding\n");
+    if (memcmp(vendor, CPUID_VENDOR_AMD, sizeof(vendor))) {
+        fprintf(stderr, "Not an AMD processor\n");
         return FAM_UNKNOWN;
     }
 
@@ -67,7 +64,7 @@ static enum ryzen_family cpuid_load_family()
         case 160:
             return FAM_MENDOCINO;
         default:
-            printf("Fam%xh: unsupported model %d\n", family, model);
+            fprintf(stderr, "Fam%xh: unsupported model %d\n", family, model);
             break;
         };
         break;
@@ -87,7 +84,7 @@ static enum ryzen_family cpuid_load_family()
         case 117:
             return FAM_HAWKPOINT;
         default:
-            printf("Fam%xh: unsupported model %d\n", family, model);
+            fprintf(stderr, "Fam%xh: unsupported model %d\n", family, model);
             break;
         };
         break;
@@ -103,29 +100,16 @@ static enum ryzen_family cpuid_load_family()
         case 112:
             return FAM_STRIXHALO;
         default:
-            printf("Fam%xh: unsupported model %d\n", family, model);
+            fprintf(stderr, "Fam%xh: unsupported model %d\n", family, model);
             break;
         }
+        break;
 
     default:
-        printf("Unsupported family: %xh\n", family);
+        fprintf(stderr, "Unsupported family: %xh\n", family);
         break;
     }
 
-    printf("Only Ryzen Mobile Series are supported\n");
+    fprintf(stderr, "Only Ryzen Mobile Series are supported\n");
     return FAM_UNKNOWN;
-}
-
-/*
- * The function cpuid_load_family() processes a lot of
- * information. This information will be used several
- * times by acquiring the same data. Avoid this wasted
- * computation by entering cpuid_get_family(). This function
- * guarantees the load is done only 1 time.
- */
-enum ryzen_family cpuid_get_family() {
-    if (cpuid_family == WAIT_FOR_LOAD)
-        cpuid_family = cpuid_load_family();
-
-    return cpuid_family;
 }

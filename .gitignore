@@ -9,7 +9,14 @@ compile_commands.json
 CTestTestfile.cmake
 build/
 
-# User-specific files
+# Fork-specific build directories (never commit compiled artifacts)
+build-baseline/
+build-fix1/
+build-tests/
+build-tests-san/
+*.o
+*.so
+*.a
 *.rsuser
 *.suo
 *.user

@@ -5,20 +5,13 @@ extern "C" {
 #include "../nb_smu_ops.h"
 }
 #include <cstdlib>
+#include <cstring>
 
 #include "OlsApi.h"
 #include "OlsDef.h"
 
 typedef BOOL (__stdcall *lpIsInpOutDriverOpen)(void);
 typedef PBYTE (__stdcall *lpMapPhysToLin)(uintptr_t pbPhysAddr, size_t dwPhysSize, HANDLE *pPhysicalMemoryHandle);
-typedef BOOL (__stdcall *lpUnmapPhysicalMemory)(HANDLE PhysicalMemoryHandle, uintptr_t pbLinAddr);
-typedef BOOL (__stdcall *lpGetPhysLong)(uintptr_t pbPhysAddr, uint32_t *pdwPhysVal);
-lpIsInpOutDriverOpen gfpIsInpOutDriverOpen;
-lpGetPhysLong gfpGetPhysLong;
-lpMapPhysToLin gfpMapPhysToLin;
-lpUnmapPhysicalMemory gfpUnmapPhysicalMemory;
-uint32_t *pdwLinAddr;
-HANDLE physicalMemoryHandle;
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,8 +26,10 @@ os_access_obj_t *init_os_access_obj() {
         case OLS_DLL_NO_ERROR: {
             os_access_obj_t *obj = static_cast<os_access_obj_t *>(std::malloc(sizeof(os_access_obj_t)));
 
-            if (obj == NULL)
+            if (obj == NULL) {
+                DeinitializeOls();
                 return NULL;
+            }
 
             memset(obj, 0, sizeof(os_access_obj_t));
             return obj;
@@ -70,60 +65,68 @@ void free_os_access_obj(os_access_obj_t *obj) {
         return;
 
     DeinitializeOls();
-    gfpUnmapPhysicalMemory(physicalMemoryHandle, *pdwLinAddr);
-    FreeLibrary(obj->inpoutDll);
+    if (obj->inpoutDll) {
+        obj->unmap(obj->physical_memory_handle, reinterpret_cast<uintptr_t>(obj->table_map));
+        FreeLibrary(obj->inpoutDll);
+    }
     free(obj);
 }
 
-uint32_t smn_reg_read(const os_access_obj_t *obj, uint32_t addr) {
-    WritePciConfigDword(obj->pci_address, NB_PCI_REG_ADDR_ADDR, addr & (~0x3));
-    return ReadPciConfigDword(obj->pci_address, NB_PCI_REG_DATA_ADDR);
+int smn_reg_read(const os_access_obj_t *obj, uint32_t addr, uint32_t *data) {
+    DWORD value;
+    if (!WritePciConfigDwordEx(obj->pci_address, NB_PCI_REG_ADDR_ADDR, addr & (~0x3)) ||
+        !ReadPciConfigDwordEx(obj->pci_address, NB_PCI_REG_DATA_ADDR, &value))
+        return -1;
+    *data = value;
+    return 0;
 }
 
-void smn_reg_write(const os_access_obj_t *obj, uint32_t addr, uint32_t data) {
-    WritePciConfigDword(obj->pci_address, NB_PCI_REG_ADDR_ADDR, addr);
-    WritePciConfigDword(obj->pci_address, NB_PCI_REG_DATA_ADDR, data);
+int smn_reg_write(const os_access_obj_t *obj, uint32_t addr, uint32_t data) {
+    return WritePciConfigDwordEx(obj->pci_address, NB_PCI_REG_ADDR_ADDR, addr) &&
+           WritePciConfigDwordEx(obj->pci_address, NB_PCI_REG_DATA_ADDR, data) ? 0 : -1;
 }
 
 int init_mem_obj(os_access_obj_t *os_access, uintptr_t physAddr) {
-    HINSTANCE hInpOutDll = LoadLibrary ("inpoutx64.DLL");
+    HINSTANCE hInpOutDll = LoadLibraryA("inpoutx64.DLL");
 
     if (hInpOutDll == NULL) {
         DBG("Could not load inpoutx64.DLL\n");
         return -1;
     }
 
-    gfpIsInpOutDriverOpen = (lpIsInpOutDriverOpen)GetProcAddress(hInpOutDll, "IsInpOutDriverOpen");
-    gfpGetPhysLong = (lpGetPhysLong)GetProcAddress(hInpOutDll, "GetPhysLong");
-    gfpMapPhysToLin = (lpMapPhysToLin)GetProcAddress(hInpOutDll, "MapPhysToLin");
-    gfpUnmapPhysicalMemory = (lpUnmapPhysicalMemory)GetProcAddress(hInpOutDll, "UnmapPhysicalMemory");
+    auto is_driver_open = reinterpret_cast<lpIsInpOutDriverOpen>(
+        GetProcAddress(hInpOutDll, "IsInpOutDriverOpen"));
+    auto map = reinterpret_cast<lpMapPhysToLin>(GetProcAddress(hInpOutDll, "MapPhysToLin"));
+    auto unmap = reinterpret_cast<decltype(os_access->unmap)>(
+        GetProcAddress(hInpOutDll, "UnmapPhysicalMemory"));
 
-    if (!gfpIsInpOutDriverOpen()) {
+    if (!is_driver_open || !map || !unmap || !is_driver_open()) {
         DBG("Could not open inpoutx64 driver\n");
+        FreeLibrary(hInpOutDll);
         return -1;
     }
 
-    pdwLinAddr = (uint32_t*)gfpMapPhysToLin(physAddr, 0x1000, &physicalMemoryHandle);
-    if (pdwLinAddr == NULL) {
+    os_access->table_map = map(physAddr, 0x1000, &os_access->physical_memory_handle);
+    if (!os_access->table_map) {
         DBG("failed to map memory\n");
+        FreeLibrary(hInpOutDll);
         return -1;
     }
 
     os_access->inpoutDll = hInpOutDll;
+    os_access->unmap = unmap;
 
     return 0;
 }
 
 int copy_pm_table(const os_access_obj_t *obj, void *buffer, const size_t size) {
-    memcpy(buffer, pdwLinAddr, size);
+    if (!buffer || !obj->table_map || size > 0x1000)
+        return -1;
+    memcpy(buffer, obj->table_map, size);
     return 0;
 }
 
-int compare_pm_table(const void *buffer, const size_t size) {
-    return memcmp(buffer, pdwLinAddr, size);
-}
-
-bool is_using_smu_driver() {
+bool is_using_smu_driver(const os_access_obj_t *) {
     return false;
 }
 

@@ -14,6 +14,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <stdbool.h>
 
 struct argparse;
 struct argparse_option;
@@ -42,6 +43,12 @@ enum argparse_option_type {
 
 enum argparse_option_flags {
 	OPT_NONEG = 1,              /* disable negation */
+	OPT_SIGNED_WORD = 2,        /* accept a signed 32-bit encoding as well */
+};
+
+struct argparse_u32 {
+	uint32_t value;
+	bool specified;
 };
 
 /**

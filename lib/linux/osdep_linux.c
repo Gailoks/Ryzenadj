@@ -5,8 +5,6 @@
 #include "osdep_linux_mem.h"
 #include "osdep_linux_smu_kernel_module.h"
 
-bool is_smu = false;
-
 static bool is_ryzen_smu_driver_compatible() {
 	FILE *drv_ver = fopen("/sys/kernel/ryzen_smu_drv/drv_version", "r");
 	int major, minor, patch, ret;
@@ -37,7 +35,6 @@ os_access_obj_t *init_os_access_obj() {
 
 	if (lstat("/sys/kernel/ryzen_smu_drv", &stats) == 0 && is_ryzen_smu_driver_compatible()) {
 		fprintf(stderr, "detected compatible ryzen_smu kernel module\n");
-		is_smu = true;
 		return init_os_access_obj_kmod();
 	}
 
@@ -46,49 +43,39 @@ os_access_obj_t *init_os_access_obj() {
 }
 
 int init_mem_obj(os_access_obj_t *os_access, const uintptr_t physAddr) {
-	if (is_smu)
-		return init_mem_obj_kmod(os_access, physAddr);
-
 	return init_mem_obj_mem(os_access, physAddr);
 }
 
 void free_os_access_obj(os_access_obj_t *obj) {
-	if (is_smu)
+	if (!obj)
+		return;
+	if (obj->using_smu_driver)
 		free_os_access_obj_kmod(obj);
 	else
 		free_os_access_obj_mem(obj);
 
-	is_smu = false;
 }
 
-uint32_t smn_reg_read(const os_access_obj_t *obj, const uint32_t addr) {
-	if (is_smu)
-		return smn_reg_read_kmod(obj, addr);
+int smn_reg_read(const os_access_obj_t *obj, uint32_t addr, uint32_t *data) {
+	if (obj->using_smu_driver)
+		return smn_reg_read_kmod(obj, addr, data);
 
-	return smn_reg_read_mem(obj, addr);
+	return smn_reg_read_mem(obj, addr, data);
 }
 
-void smn_reg_write(const os_access_obj_t *obj, const uint32_t addr, const uint32_t data) {
-	if (is_smu)
-		smn_reg_write_kmod(obj, addr, data);
-	else
-		smn_reg_write_mem(obj, addr, data);
+int smn_reg_write(const os_access_obj_t *obj, uint32_t addr, uint32_t data) {
+	if (obj->using_smu_driver)
+		return smn_reg_write_kmod(obj, addr, data);
+	return smn_reg_write_mem(obj, addr, data);
 }
 
 int copy_pm_table(const os_access_obj_t *obj, void *buffer, const size_t size) {
-	if (is_smu)
+	if (obj->using_smu_driver)
 		return copy_pm_table_kmod(obj, buffer, size);
 
 	return copy_pm_table_mem(obj, buffer, size);
 }
 
-int compare_pm_table(const void *buffer, const size_t size) {
-	if (is_smu)
-		return compare_pm_table_kmod(buffer, size);
-
-	return compare_pm_table_mem(buffer, size);
-}
-
-bool is_using_smu_driver() {
-	return is_smu;
+bool is_using_smu_driver(const os_access_obj_t *obj) {
+	return obj->using_smu_driver;
 }

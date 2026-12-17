@@ -34,6 +34,8 @@ enum ryzen_family {
         FAM_END
 };
 
+typedef struct _ryzen_access *ryzen_access;
+
 #ifdef _LIBRYZENADJ_INTERNAL
 #include  "ryzenadj_priv.h"
 
@@ -63,8 +65,7 @@ struct _ryzen_access;
 #define ADJ_ERR_SMU_UNSUPPORTED      -3
 #define ADJ_ERR_SMU_REJECTED         -4
 #define ADJ_ERR_MEMORY_ACCESS        -5
-
-typedef struct _ryzen_access *ryzen_access;
+#define ADJ_ERR_SMU_BUSY             -6
 
 EXP ryzen_access CALL init_ryzenadj();
 
@@ -72,6 +73,8 @@ EXP void CALL cleanup_ryzenadj(ryzen_access ry);
 
 EXP enum ryzen_family get_cpu_family(ryzen_access ry);
 EXP int get_bios_if_ver(ryzen_access ry);
+/* Return 0 and fill version on success; otherwise return an ADJ_ERR_* code. */
+EXP int CALL get_bios_if_ver_checked(ryzen_access ry, int *version);
 
 EXP int CALL init_table(ryzen_access ry);
 EXP uint32_t CALL get_table_ver(ryzen_access ry);

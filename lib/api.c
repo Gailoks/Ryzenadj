@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL
 /* Copyright (C) 2018-2019 Jiaxun Yang <jiaxun.yang@flygoat.com> */
 /* RyzenAdj API */
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,52 +10,75 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#include <errno.h>
+#include <time.h>
 #define Sleep(x) usleep((x)*1000)
 #endif
 
 
-EXP ryzen_access CALL init_ryzenadj() {
+static int smu_error(uint32_t response)
+{
+	switch (response) {
+	case REP_MSG_OK: return 0;
+	case REP_MSG_UnknownCmd: return ADJ_ERR_SMU_UNSUPPORTED;
+	case REP_MSG_CmdRejectedBusy: return ADJ_ERR_SMU_BUSY;
+	case REP_MSG_CmdRejectedPrereq:
+	case REP_MSG_Failed: return ADJ_ERR_SMU_REJECTED;
+	case REP_TRANSPORT_TIMEOUT: return ADJ_ERR_SMU_TIMEOUT;
+	default: return ADJ_ERR_MEMORY_ACCESS;
+	}
+}
+
+EXP ryzen_access CALL init_ryzenadj(void)
+{
+	int error;
+	return init_ryzenadj_with_status(&error);
+}
+
+ryzen_access init_ryzenadj_with_status(int *error) {
 	const enum ryzen_family family = cpuid_get_family();
 	ryzen_access ry;
 
+	*error = ADJ_ERR_FAM_UNSUPPORTED;
 	if (family == FAM_UNKNOWN)
 		return NULL;
 
-	ry = (ryzen_access)malloc(sizeof(*ry));
+	*error = ADJ_ERR_MEMORY_ACCESS;
+	ry = calloc(1, sizeof(*ry));
 
 	if (!ry){
-		printf("Out of memory\n");
+		fprintf(stderr, "Out of memory\n");
 		return NULL;
 	}
 
-	memset(ry, 0, sizeof(*ry));
-
-	ry->family = family;
 	//init version and power metric table only on demand to avoid unnecessary SMU writes
-	ry->bios_if_ver = 0;
-	ry->table_values = NULL;
+	ry->family = family;
 
 	ry->os_access = init_os_access_obj();
 	if(!ry->os_access){
-		printf("Unable to get os_access Obj, check permission\n");
+		fprintf(stderr, "Unable to get os_access Obj, check permission\n");
+		free(ry);
 		return NULL;
 	}
 
-	ry->mp1_smu = get_smu(ry->os_access, TYPE_MP1);
+	uint32_t response;
+	ry->mp1_smu = get_smu(ry->os_access, TYPE_MP1, family, &response);
 	if(!ry->mp1_smu){
-		printf("Unable to get MP1 SMU Obj\n");
+		fprintf(stderr, "Unable to get MP1 SMU Obj\n");
 		goto err_exit;
 	}
 
-	ry->psmu = get_smu(ry->os_access, TYPE_PSMU);
+	ry->psmu = get_smu(ry->os_access, TYPE_PSMU, family, &response);
 	if(!ry->psmu){
-		printf("Unable to get RSMU Obj\n");
+		fprintf(stderr, "Unable to get RSMU Obj\n");
 		goto err_exit;
 	}
 
+	*error = 0;
 	return ry;
 
 err_exit:
+	*error = smu_error(response);
 	cleanup_ryzenadj(ry);
 	return NULL;
 }
@@ -77,34 +101,26 @@ EXP enum ryzen_family get_cpu_family(ryzen_access ry)
 
 EXP int get_bios_if_ver(ryzen_access ry)
 {
-	if(ry->bios_if_ver)
-		return ry->bios_if_ver;
-
-	smu_service_args_t args = {0, 0, 0, 0, 0, 0};
-	smu_service_req(ry->mp1_smu, 0x3, &args);
-	ry->bios_if_ver = args.arg0;
-	return ry->bios_if_ver;
+	int version;
+	return get_bios_if_ver_checked(ry, &version) == 0 ? version : 0;
 }
 
-#define _return_translated_smu_error(SMU_RESP)                              \
-do {                                                                        \
-	if (SMU_RESP == REP_MSG_UnknownCmd) {                                   \
-		printf("%s is unsupported\n", __func__);                            \
-		return ADJ_ERR_SMU_UNSUPPORTED;                                     \
-	} else if (SMU_RESP == REP_MSG_CmdRejectedPrereq){                      \
-		printf("%s was rejected\n", __func__);                              \
-		return ADJ_ERR_SMU_REJECTED;                                        \
-	} else if (SMU_RESP == REP_MSG_CmdRejectedBusy) {                       \
-		printf("%s was rejected - busy\n", __func__);                       \
-		return ADJ_ERR_SMU_REJECTED;                                        \
-	} else if (SMU_RESP == REP_MSG_Failed) {                                \
-		printf("%s failed\n", __func__);                                    \
-		return ADJ_ERR_SMU_REJECTED;                                        \
-	} else {                                                                \
-		printf("%s failed with unknown response %x\n", __func__, SMU_RESP); \
-		return ADJ_ERR_SMU_REJECTED;                                        \
-	}                                                                       \
-} while (0);
+EXP int CALL get_bios_if_ver_checked(ryzen_access ry, int *version)
+{
+	if (!ry || !version)
+		return ADJ_ERR_MEMORY_ACCESS;
+	if (!ry->bios_if_ver) {
+		smu_service_args_t args = {0};
+		int rc = smu_error(smu_service_req(ry->mp1_smu, 0x3, &args));
+		if (rc)
+			return rc;
+		if (args.arg0 == 0 || args.arg0 > INT_MAX)
+			return ADJ_ERR_SMU_UNSUPPORTED;
+		ry->bios_if_ver = args.arg0;
+	}
+	*version = ry->bios_if_ver;
+	return 0;
+}
 
 static int request_table_ver_and_size(ryzen_access ry) {
 	unsigned int get_table_ver_msg;
@@ -132,13 +148,16 @@ static int request_table_ver_and_size(ryzen_access ry) {
 			get_table_ver_msg = 0x5;
 			break;
 		default:
-			printf("request_table_ver_and_size is not supported on this family\n");
+			fprintf(stderr, "request_table_ver_and_size is not supported on this family\n");
 			return ADJ_ERR_FAM_UNSUPPORTED;
 	}
 
 	smu_service_args_t args = {0, 0, 0, 0, 0, 0};
 	resp = smu_service_req(ry->psmu, get_table_ver_msg, &args);
+	if (resp != REP_MSG_OK)
+		return smu_error(resp);
 	ry->table_ver = args.arg0;
+	ry->table_layout_known = true;
 
 	switch (ry->table_ver) {
 		case 0x1E0001: ry->table_size = 0x568; break;
@@ -167,8 +186,11 @@ static int request_table_ver_and_size(ryzen_access ry) {
 		case 0x4C0005: ry->table_size = 0xAF8; break;
 		case 0x4C0006: ry->table_size = 0xAFC; break;
 		case 0x4C0008: ry->table_size = 0xAF0; break;
-		case 0x4C0007:
-		case 0x4C0009: ry->table_size = 0xB00; break;
+		case 0x4C0007: ry->table_size = 0xB00; break;
+		case 0x4C0009:
+			ry->table_size = 0xB00;
+			ry->table_layout_known = ry->family == FAM_HAWKPOINT;
+			break;
 		case 0x5D0008:
 		case 0x5D0009:
 		case 0x5D000B: ry->table_size = 0xD54; break;
@@ -177,14 +199,14 @@ static int request_table_ver_and_size(ryzen_access ry) {
 		case 0x540208: ry->table_size = 0x8D0; break;
 
 		// use a larger size then the largest known table to be able to test real table size of unknown tables
-		default: ry->table_size = 0x1000; break;
+		default:
+			ry->table_size = 0x1000;
+			ry->table_layout_known = false;
+			break;
 	}
 
-	if (resp != REP_MSG_OK) {
-		_return_translated_smu_error(resp);
-	}
 	if(!ry->table_ver){
-		printf("request_table_ver_and_size did not return anything\n");
+		fprintf(stderr, "request_table_ver_and_size did not return anything\n");
 		return ADJ_ERR_SMU_UNSUPPORTED;
 	}
 	return 0;
@@ -221,11 +243,13 @@ static int request_table_addr(ryzen_access ry)
 		get_table_addr_msg = 0x4;
 		break;
 	default:
-		printf("request_table_addr is not supported on this family\n");
+		fprintf(stderr, "request_table_addr is not supported on this family\n");
 		return ADJ_ERR_FAM_UNSUPPORTED;
 	}
 
 	resp = smu_service_req(ry->psmu, get_table_addr_msg, &args);
+	if (resp != REP_MSG_OK)
+		return smu_error(resp);
 
 	switch (ry->family)
 	{
@@ -243,11 +267,8 @@ static int request_table_addr(ryzen_access ry)
 		ry->table_addr = args.arg0;
 	}
 
-	if(resp != REP_MSG_OK){
-		_return_translated_smu_error(resp);
-	}
 	if(!ry->table_addr){
-		printf("request_table_addr did not return anything\n");
+		fprintf(stderr, "request_table_addr did not return anything\n");
 		return ADJ_ERR_SMU_UNSUPPORTED;
 	}
 	return 0;
@@ -282,7 +303,7 @@ static int request_transfer_table(ryzen_access ry)
 		transfer_table_msg = 0x3;
 		break;
 	default:
-		printf("request_transfer_table is not supported on this family\n");
+		fprintf(stderr, "request_transfer_table is not supported on this family\n");
 		return ADJ_ERR_FAM_UNSUPPORTED;
 	}
 
@@ -294,71 +315,81 @@ static int request_transfer_table(ryzen_access ry)
 		Sleep(10);
 		resp = smu_service_req(ry->psmu, transfer_table_msg, &args);
 		if(resp == REP_MSG_CmdRejectedPrereq){
-			printf("request_transfer_table was rejected twice\n");
+			fprintf(stderr, "request_transfer_table was rejected twice\n");
 			Sleep(100);
 			resp = smu_service_req(ry->psmu, transfer_table_msg, &args);
 		}
 	}
-	if(resp != REP_MSG_OK){
-		_return_translated_smu_error(resp);
+	return smu_error(resp);
+}
+
+static int take_snapshot(ryzen_access ry, float *values)
+{
+	if (is_using_smu_driver(ry->os_access)) {
+		/* ryzen_smu caches transfers using a jiffy-based 1 ms time gate.
+		 * Leave two ticks (at HZ >= 100) between our own requests. */
+#ifndef _WIN32
+		struct timespec delay = {0, 25000000};
+		while (nanosleep(&delay, &delay) != 0)
+			if (errno != EINTR)
+				return ADJ_ERR_MEMORY_ACCESS;
+#endif
+	} else {
+		int rc = request_transfer_table(ry);
+		if (rc)
+			return rc;
 	}
-	return 0;
+	return copy_pm_table(ry->os_access, values, ry->table_size) == 0 ?
+		0 : ADJ_ERR_MEMORY_ACCESS;
 }
 
 EXP int CALL init_table(ryzen_access ry)
 {
-	DBG("init_table\n");
-	int errorcode = 0;
-
-	errorcode = request_table_ver_and_size(ry);
-	if(errorcode){
-		return errorcode;
-	}
-
-	errorcode = request_table_addr(ry);
-	if(errorcode){
-		return errorcode;
-	}
-
-	//init memory object because it is prerequiremt to woring with physical memory address
-	if (init_mem_obj(ry->os_access, ry->table_addr) < 0) {
-		printf("Unable to get memory access\n");
-		return ADJ_ERR_MEMORY_ACCESS;
-	}
-
-	//when using the ryzen_smu kernel module, its reported PM table size is authoritative
-	//because it reads the real value from hardware; prefer it over the SMU-derived size,
-	//especially for unknown table versions that fall back to the 0x1000 sentinel
-#ifndef _WIN32
-	if (is_using_smu_driver() &&
-	    ry->os_access->access.kmod.pm_table_size != ry->table_size) {
-		DBG("PM table size: using kmod value (%zu) over SMU-derived value (%zu)\n",
-		    ry->os_access->access.kmod.pm_table_size, ry->table_size);
-		ry->table_size = ry->os_access->access.kmod.pm_table_size;
-	}
-#endif
-
-	//hold copy of table value in memory for our single value getters
-	ry->table_values = calloc(ry->table_size / 4, 4);
-
-	errorcode = refresh_table(ry);
-	if(errorcode)
-	{
-		return errorcode;
-	}
-
-	if(!ry->table_values[0]){
-		//Raven and Picasso don't get table refresh on the very first transfer call after boot, but respond with OK
-		//if we detact 0 data, do an initial 2nd call after a small delay
-		//transfer, transfer, wait, wait longer; don't work
-		//transfer, wait, wait longer; don't work
-		//transfer, wait, transfer; does work
-		DBG("empty table detected, try again\n");
-		Sleep(10);
+	if (ry->table_values)
 		return refresh_table(ry);
+	int rc = request_table_ver_and_size(ry);
+	if (rc)
+		return rc;
+
+	if (is_using_smu_driver(ry->os_access)) {
+#ifndef _WIN32
+		size_t driver_size = ry->os_access->access.kmod.pm_table_size;
+		if (ry->table_layout_known && driver_size != ry->table_size) {
+			fprintf(stderr, "Driver PM table size %zu differs from schema size %zu\n",
+			        driver_size, ry->table_size);
+			return ADJ_ERR_MEMORY_ACCESS;
+		}
+		ry->table_size = driver_size;
+#endif
+	} else if (!ry->table_addr) {
+		rc = request_table_addr(ry);
+		if (rc)
+			return rc;
+		if (init_mem_obj(ry->os_access, ry->table_addr) < 0) {
+			ry->table_addr = 0;
+			return ADJ_ERR_MEMORY_ACCESS;
+		}
 	}
 
-	return 0;
+	if (!ry->table_size || ry->table_size % sizeof(float))
+		return ADJ_ERR_MEMORY_ACCESS;
+	float *values = malloc(ry->table_size);
+	if (!values)
+		return ADJ_ERR_MEMORY_ACCESS;
+	rc = take_snapshot(ry, values);
+	if (!rc && !values[0] &&
+	    (ry->family == FAM_RAVEN || ry->family == FAM_PICASSO)) {
+		/* These families may first return an all-zero table after boot. */
+		Sleep(10);
+		rc = take_snapshot(ry, values);
+		if (!rc && !values[0])
+			rc = ADJ_ERR_MEMORY_ACCESS;
+	}
+	if (rc)
+		free(values);
+	else
+		ry->table_values = values;
+	return rc;
 }
 
 #define _lazy_init_table(RETURN_VAR)                                 \
@@ -393,67 +424,26 @@ EXP float* CALL get_table_values(ryzen_access ry)
 
 EXP int CALL refresh_table(ryzen_access ry)
 {
-	int errorcode = 0;
-	_lazy_init_table(errorcode);
-
-	//only execute request table if we don't use SMU driver
-	if(!is_using_smu_driver()){
-		//if other tools call tables transfer, we may already find new data inside the memory and can avoid calling transfer table twice
-		//avoiding transfer table twice is important because SMU tend to reject transfer table calls if you repeat them too fast
-		//transfer table rejection happens even if we did correctly wait for response register change
-		//if multiple tools retry transfer table in a loop, both will get rejections, avoid this issue by checking if we need to transfer table
-		//refresh table if this is the first call (table is empty) or if the first 6 table values in memory doesn't have new values (compare result = 0)
-		if(ry->table_values[0] == 0 || compare_pm_table(ry->table_values, 6 * 4) == 0){
-			errorcode = request_transfer_table(ry);
-		}
-	}
-
-	if(errorcode){
-		return errorcode;
-	}
-
-	if(copy_pm_table(ry->os_access, ry->table_values, ry->table_size)){
-		printf("refresh_table failed\n");
-		return ADJ_ERR_MEMORY_ACCESS;
-	}
-
-	return 0;
+	return ry->table_values ? take_snapshot(ry, ry->table_values) : init_table(ry);
 }
 
 #define _do_adjust(OPT) \
 do {                                                 \
-	smu_service_args_t args = {0, 0, 0, 0, 0, 0};    \
-	int resp;										 \
-	args.arg0 = value;                               \
-	resp = smu_service_req(ry->mp1_smu, OPT, &args); \
-	if (resp == REP_MSG_OK) {                        \
-		err = 0;                                     \
-	} else if (resp == REP_MSG_UnknownCmd) {         \
-		err = ADJ_ERR_SMU_UNSUPPORTED;               \
-	} else {                                         \
-		err = ADJ_ERR_SMU_REJECTED;                  \
-	}                                                \
+	err = smu_error(smu_service_set(ry->mp1_smu, OPT, value)); \
 } while (0);
 
 
 #define _do_adjust_psmu(OPT) \
 do {                                                 \
-	smu_service_args_t args = {0, 0, 0, 0, 0, 0};    \
-	int resp;										 \
-	args.arg0 = value;                               \
-	resp = smu_service_req(ry->psmu, OPT, &args);    \
-	if (resp == REP_MSG_OK) {                        \
-		err = 0;                                     \
-	} else if (resp == REP_MSG_UnknownCmd) {         \
-		err = ADJ_ERR_SMU_UNSUPPORTED;               \
-	} else {                                         \
-		err = ADJ_ERR_SMU_REJECTED;                  \
-	}                                                \
+	err = smu_error(smu_service_set(ry->psmu, OPT, value)); \
 } while (0);
 
 #define _read_float_value(OFFSET)                    \
 do {                                                 \
-	if(!ry->table_values)                            \
+	if (!ry->table_values ||                         \
+	    (ry->table_ver == 0x004C0009 && ry->family != FAM_HAWKPOINT)) \
+		return NAN;                                  \
+	if ((OFFSET) + sizeof(float) > ry->table_size)   \
 		return NAN;                                  \
 	return ry->table_values[(OFFSET) / 4];           \
 } while (0);
@@ -483,8 +473,8 @@ EXP int CALL set_stapm_limit(ryzen_access ry, uint32_t value){
 	case FAM_STRIXPOINT:
 	case FAM_STRIXHALO:
 		_do_adjust(0x14);
-		if (err) {
-			printf("%s: Retry with PSMU\n", __func__);
+		if (err == ADJ_ERR_SMU_UNSUPPORTED || err == ADJ_ERR_SMU_REJECTED) {
+			DBG("%s: Retry with PSMU\n", __func__);
 				_do_adjust_psmu(0x31);
 		}
 		break;
@@ -626,9 +616,11 @@ EXP int CALL set_stapm_time(ryzen_access ry, uint32_t value){
 	case FAM_STRIXPOINT:
 	case FAM_STRIXHALO:
 		_do_adjust(0x18);
+		break;
 	case FAM_DRAGONRANGE:
 	case FAM_FIRERANGE:
 		_do_adjust(0x4e);
+		break;
 	default:
 		break;
 	}
@@ -729,6 +721,7 @@ EXP int CALL set_vrmsoc_current(ryzen_access ry, uint32_t value){
 	case FAM_STRIXPOINT:
 	case FAM_STRIXHALO:
 		_do_adjust(0x1b);
+		break;
 	default:
 		break;
 	}
@@ -742,6 +735,7 @@ EXP int CALL set_vrmgfx_current(ryzen_access ry, uint32_t value){
 	{
 	case FAM_VANGOGH:
 		_do_adjust(0x1c);
+		break;
 	default:
 		break;
 	}
@@ -755,6 +749,7 @@ EXP int CALL set_vrmcvip_current(ryzen_access ry, uint32_t value){
 	{
 	case FAM_VANGOGH:
 		_do_adjust(0x1d);
+		break;
 	default:
 		break;
 	}
@@ -787,6 +782,7 @@ EXP int CALL set_vrmmax_current(ryzen_access ry, uint32_t value){
 		break;
 	case FAM_VANGOGH:
 		_do_adjust(0x1e);
+		break;
 	default:
 		break;
 	}
@@ -800,6 +796,7 @@ EXP int CALL set_vrmgfxmax_current(ryzen_access ry, uint32_t value){
 	{
 	case FAM_VANGOGH:
 		_do_adjust(0x1f);
+		break;
 	default:
 		break;
 	}
@@ -829,6 +826,7 @@ EXP int CALL set_vrmsocmax_current(ryzen_access ry, uint32_t value){
 	case FAM_STRIXPOINT:
 	case FAM_STRIXHALO:
 		_do_adjust(0x1d);
+		break;
 	default:
 		break;
 	}
@@ -849,6 +847,7 @@ EXP int CALL set_psi0_current(ryzen_access ry, uint32_t value){
 	case FAM_LUCIENNE:
 	case FAM_CEZANNE:
 		_do_adjust(0x1e);
+		break;
 	default:
 		break;
 	}
@@ -862,6 +861,7 @@ EXP int CALL set_psi3cpu_current(ryzen_access ry, uint32_t value){
 	{
 	case FAM_VANGOGH:
 		_do_adjust(0x20);
+		break;
 	default:
 		break;
 	}
@@ -882,6 +882,7 @@ EXP int CALL set_psi0soc_current(ryzen_access ry, uint32_t value){
 	case FAM_LUCIENNE:
 	case FAM_CEZANNE:
 		_do_adjust(0x1f);
+		break;
 	default:
 		break;
 	}
@@ -895,6 +896,7 @@ EXP int CALL set_psi3gfx_current(ryzen_access ry, uint32_t value){
 	{
 	case FAM_VANGOGH:
 		_do_adjust(0x21);
+		break;
 	default:
 		break;
 	}
@@ -1091,6 +1093,7 @@ EXP int CALL set_prochot_deassertion_ramp(ryzen_access ry, uint32_t value) {
 	case FAM_STRIXPOINT:
 	case FAM_STRIXHALO:
 		_do_adjust(0x1f);
+		break;
 	default:
 		break;
 	}
@@ -1306,8 +1309,8 @@ EXP int CALL set_oc_clk(ryzen_access ry, uint32_t value) {
 	case FAM_CEZANNE:
 	case FAM_REMBRANDT:
 		_do_adjust(0x31);
-        if (err) {
-            printf("%s: Retry with PSMU\n", __func__);
+        if (err == ADJ_ERR_SMU_UNSUPPORTED || err == ADJ_ERR_SMU_REJECTED) {
+            DBG("%s: Retry with PSMU\n", __func__);
 		    _do_adjust_psmu(0x19);
         }
 		break;
@@ -1327,8 +1330,8 @@ EXP int CALL set_per_core_oc_clk(ryzen_access ry, uint32_t value) {
 	case FAM_CEZANNE:
 	case FAM_REMBRANDT:
 		_do_adjust(0x32);
-        if (err) {
-            printf("%s: Retry with PSMU\n", __func__);
+        if (err == ADJ_ERR_SMU_UNSUPPORTED || err == ADJ_ERR_SMU_REJECTED) {
+            DBG("%s: Retry with PSMU\n", __func__);
 		    _do_adjust_psmu(0x1a);
         }
 		break;
@@ -1347,8 +1350,8 @@ EXP int CALL set_oc_volt(ryzen_access ry, uint32_t value) {
 	case FAM_RENOIR:
 	case FAM_CEZANNE:
 		_do_adjust(0x33);
-        if (err) {
-            printf("%s: Retry with PSMU\n", __func__);
+        if (err == ADJ_ERR_SMU_UNSUPPORTED || err == ADJ_ERR_SMU_REJECTED) {
+            DBG("%s: Retry with PSMU\n", __func__);
 		    _do_adjust_psmu(0x1b);
         }
 		break;
@@ -1368,8 +1371,8 @@ EXP int CALL set_disable_oc(ryzen_access ry) {
 	case FAM_RENOIR:
 	case FAM_CEZANNE:
 		_do_adjust(0x30);
-        if (err) {
-            printf("%s: Retry with PSMU\n", __func__);
+        if (err == ADJ_ERR_SMU_UNSUPPORTED || err == ADJ_ERR_SMU_REJECTED) {
+            DBG("%s: Retry with PSMU\n", __func__);
 		    _do_adjust_psmu(0x1d);
         }
 		break;
@@ -2256,8 +2259,9 @@ EXP float CALL get_stapm_time(ryzen_access ry)
 	case 0x004C0006:
 	case 0x004C0007:
 	case 0x004C0008:
-	case 0x004C0009:
 		_read_float_value(0x918);
+	case 0x004C0009: // Hawk Point (Ryzen 7 260): no confirmed StapmTime field
+		return NAN; // report UNAVAILABLE instead of a DYN per-core value
 	case 0x005D0008: // Strix Point - calculated from slow time (0x9C0 - 0x4), always 1?
 	case 0x005D0009:
 	case 0x005D000B:
@@ -2304,8 +2308,9 @@ EXP float CALL get_slow_time(ryzen_access ry) {
 	case 0x004C0006:
 	case 0x004C0007:
 	case 0x004C0008:
-	case 0x004C0009:
 		_read_float_value(0x91C);
+	case 0x004C0009: // Hawk Point (Ryzen 7 260): slow PPT time constant at 0x7D8
+		_read_float_value(0x7D8);
 	case 0x005D0008: // Strix Point - tested, defaults to 5 (low-power/balanced) or 15 (performance), max 30
 	case 0x005D0009:
 	case 0x005D000B:
@@ -2354,6 +2359,11 @@ EXP float CALL get_core_power(ryzen_access ry, uint32_t core) {
 	case 0x005D000B:
 			baseOffset = 0x9D8;
 			break;
+		case 0x004C0009: // Hawk Point - 8 physical cores, identity-mapped (idx N = CPU N)
+			if (core > 7)
+				return NAN;
+			baseOffset = 0x804;
+			break;
 		case 0x0064020c: // Strix Halo
 			baseOffset = 0xB90;
 			break;
@@ -2396,6 +2406,11 @@ EXP float CALL get_core_volt(ryzen_access ry, uint32_t core) {
 		case 0x005D0009:
 	case 0x005D000B:
 			baseOffset = 0xA08;
+			break;
+		case 0x004C0009: // Hawk Point - 8 physical cores, identity-mapped (idx N = CPU N)
+			if (core > 7)
+				return NAN;
+			baseOffset = 0x824;
 			break;
 		case 0x0064020c: // Strix Halo
 			baseOffset = 0xBD0;
@@ -2440,6 +2455,11 @@ EXP float CALL get_core_temp(ryzen_access ry, uint32_t core) {
 	case 0x005D000B:
 			baseOffset = 0xA38;
 			break;
+		case 0x004C0009: // Hawk Point - 8 physical cores, identity-mapped (idx N = CPU N)
+			if (core > 7)
+				return NAN;
+			baseOffset = 0x844;
+			break;
 		case 0x0064020c: // Strix Halo
 			baseOffset = 0xC10;
 			break;
@@ -2482,6 +2502,11 @@ EXP float CALL get_core_clk(ryzen_access ry, uint32_t core) {
 		case 0x005D0009:
 	case 0x005D000B:
 			baseOffset = 0xA68;
+			break;
+		case 0x004C0009: // Hawk Point - 8 physical cores, identity-mapped (idx N = CPU N)
+			if (core > 7)
+				return NAN;
+			baseOffset = 0x8A4;
 			break;
 		case 0x0064020c:
 			baseOffset = 0xc50;

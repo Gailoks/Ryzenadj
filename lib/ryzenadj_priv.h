@@ -18,10 +18,13 @@ struct _ryzen_access {
 	int bios_if_ver;
 	uintptr_t table_addr;
 	uint32_t table_ver;
+	bool table_layout_known;
 	size_t table_size;
 	float *table_values;
 };
 
-enum ryzen_family cpuid_get_family();
+enum ryzen_family cpuid_get_family(void);
+smu_t get_smu(os_access_obj_t *obj, int smu_type, enum ryzen_family family, uint32_t *response);
+ryzen_access init_ryzenadj_with_status(int *error);
 
 #endif

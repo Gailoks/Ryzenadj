@@ -2,173 +2,146 @@
 /* Copyright (C) 2018-2019 Jiaxun Yang <jiaxun.yang@flygoat.com> */
 /* Ryzen NB SMU Service Request Operations */
 #include <stdlib.h>
+#include <time.h>
 
 #include "ryzenadj.h"
 
-#define MP1_C2PMSG_MESSAGE_ADDR_1        0x3B10528
-#define MP1_C2PMSG_RESPONSE_ADDR_1       0x3B10564
-#define MP1_C2PMSG_ARG_BASE_1            0x3B10998
-
-/* For Vangogh and Rembrandt */
-#define MP1_C2PMSG_MESSAGE_ADDR_2        0x3B10528
-#define MP1_C2PMSG_RESPONSE_ADDR_2       0x3B10578
-#define MP1_C2PMSG_ARG_BASE_2            0x3B10998
-
-/* For Strix Point */
-#define MP1_C2PMSG_MESSAGE_ADDR_3	0x3b10928
-#define MP1_C2PMSG_RESPONSE_ADDR_3	0x3b10978
-#define MP1_C2PMSG_ARG_BASE_3		0x3b10998
-
-#define PSMU_C2PMSG_MESSAGE_ADDR_1          0x3B10a20
-#define PSMU_C2PMSG_RESPONSE_ADDR_1         0x3B10a80
-#define PSMU_C2PMSG_ARG_BASE_1              0x3B10a88
-
-/* For Dragon and Fire Range */
-#define MP1_C2PMSG_MESSAGE_ADDR_4	0x3B10530
-#define MP1_C2PMSG_RESPONSE_ADDR_4	0x3B1057C
-#define MP1_C2PMSG_ARG_BASE_4		0x3B109C4
-
-#define PSMU_C2PMSG_MESSAGE_ADDR_2          0x03B10524
-#define PSMU_C2PMSG_RESPONSE_ADDR_2         0x03B10570
-#define PSMU_C2PMSG_ARG_BASE_2              0x03B10A40
-
-/*
-* All the SMU have the same TestMessage as for now
-* Correct me if they don't
-*/
 #define SMU_TEST_MSG 0x1
+#define MAILBOX_TIMEOUT_MS 250
 
-static uint32_t c2pmsg_argX_addr(const uint32_t base, const uint32_t offt) {
-	return base + 4 * offt;
-}
+/* MP1 and PSMU use different mailboxes. */
+struct mailbox {
+	uint32_t msg, rep, args;
+};
 
-uint32_t smu_service_req(smu_t smu, const uint32_t id, smu_service_args_t *args) {
-	uint32_t response = 0x0;
-	DBG("SMU_SERVICE REQ_ID:0x%x\n", id);
-	DBG("SMU_SERVICE REQ: arg0: 0x%x, arg1:0x%x, arg2:0x%x, arg3:0x%x, arg4: 0x%x, arg5: 0x%x\n",  \
-		args->arg0, args->arg1, args->arg2, args->arg3, args->arg4, args->arg5);
-
-	/* Clear the response */
-	smn_reg_write(smu->os_access, smu->rep, 0x0);
-	/* Pass arguments */
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 0), args->arg0);
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 1), args->arg1);
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 2), args->arg2);
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 3), args->arg3);
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 4), args->arg4);
-	smn_reg_write(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 5), args->arg5);
-	/* Send message ID */
-	smn_reg_write(smu->os_access, smu->msg, id);
-	/* Wait until response changed */
-	while(response == 0x0) {
-		response = smn_reg_read(smu->os_access, smu->rep);
-	}
-	/* Read back arguments */
-	args->arg0 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 0));
-	args->arg1 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 1));
-	args->arg2 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 2));
-	args->arg3 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 3));
-	args->arg4 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 4));
-	args->arg5 = smn_reg_read(smu->os_access, c2pmsg_argX_addr(smu->arg_base, 5));
-
-	DBG("SMU_SERVICE REP: REP: 0x%x, arg0: 0x%x, arg1:0x%x, arg2:0x%x, arg3:0x%x, arg4: 0x%x, arg5: 0x%x\n",  \
-		response, args->arg0, args->arg1, args->arg2, args->arg3, args->arg4, args->arg5);
-
-	return response;
-}
-
-static int smu_service_test(smu_t smu)
+static struct mailbox mp1_mailbox(enum ryzen_family family)
 {
-	uint32_t response = 0x0;
-
-	/* Clear the response */
-	smn_reg_write(smu->os_access, smu->rep, 0x0);
-	/* Test message with unique argument */
-	smn_reg_write(smu->os_access, smu->arg_base, 0x47);
-	if(smn_reg_read(smu->os_access, smu->arg_base) != 0x47){
-		printf("PCI Bus is not writeable, check secure boot\n");
-		return 0;
+	switch (family) {
+	case FAM_REMBRANDT:
+	case FAM_VANGOGH:
+	case FAM_MENDOCINO:
+	case FAM_PHOENIX:
+	case FAM_HAWKPOINT:
+		return (struct mailbox){0x3B10528, 0x3B10578, 0x3B10998};
+	case FAM_KRACKANPOINT:
+	case FAM_STRIXPOINT:
+	case FAM_STRIXHALO:
+		return (struct mailbox){0x3B10928, 0x3B10978, 0x3B10998};
+	case FAM_DRAGONRANGE:
+	case FAM_FIRERANGE:
+		return (struct mailbox){0x3B10530, 0x3B1057C, 0x3B109C4};
+	default:
+		return (struct mailbox){0x3B10528, 0x3B10564, 0x3B10998};
 	}
-
-	/* Send message ID */
-	smn_reg_write(smu->os_access, smu->msg, SMU_TEST_MSG);
-	/* Wait until response changed */
-	while(response == 0x0) {
-		response = smn_reg_read(smu->os_access, smu->rep);
-	}
-
-	return response == REP_MSG_OK;
 }
 
-smu_t get_smu(os_access_obj_t *obj, const int smu_type) {
-	smu_t smu = malloc(sizeof(*smu));
+static struct mailbox psmu_mailbox(enum ryzen_family family)
+{
+	if (family == FAM_DRAGONRANGE || family == FAM_FIRERANGE)
+		return (struct mailbox){0x3B10524, 0x3B10570, 0x3B10A40};
+	return (struct mailbox){0x3B10A20, 0x3B10A80, 0x3B10A88};
+}
 
-	if (smu == NULL)
+static int64_t monotonic_ms(void)
+{
+#ifdef _WIN32
+	return GetTickCount64();
+#else
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return -1;
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+#endif
+}
+
+/* Transport status is separate from the response register's value. */
+static uint32_t wait_for_response(smu_t smu, uint32_t *response)
+{
+	int64_t start = monotonic_ms();
+	if (start < 0)
+		return REP_TRANSPORT_ACCESS;
+	for (;;) {
+		int64_t now = monotonic_ms();
+		if (now < 0)
+			return REP_TRANSPORT_ACCESS;
+		if (now - start >= MAILBOX_TIMEOUT_MS)
+			return REP_TRANSPORT_TIMEOUT;
+		if (smn_reg_read(smu->os_access, smu->rep, response) < 0)
+			return REP_TRANSPORT_ACCESS;
+		if (*response)
+			return REP_MSG_OK;
+#ifdef _WIN32
+		Sleep(1);
+#else
+		const struct timespec pause = {0, 1000000};
+		nanosleep(&pause, NULL);
+#endif
+	}
+}
+
+static uint32_t request(smu_t smu, uint32_t id, smu_service_args_t *args,
+                        bool probe, bool read_args)
+{
+	uint32_t response;
+	uint32_t words[] = {args->arg0, args->arg1, args->arg2, args->arg3, args->arg4, args->arg5};
+	/* Do not clobber a mailbox that still has a request in flight. */
+	uint32_t status = wait_for_response(smu, &response);
+	if (status != REP_MSG_OK)
+		return status;
+	for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+		if (smn_reg_write(smu->os_access, smu->arg_base + 4 * i, words[i]) < 0)
+			return REP_TRANSPORT_ACCESS;
+	}
+	if (probe && (smn_reg_read(smu->os_access, smu->arg_base, &response) < 0 ||
+	              response != words[0]))
+		return REP_TRANSPORT_ACCESS;
+
+	DBG("SMU request 0x%x arg0=0x%x\n", id, args->arg0);
+	if (smn_reg_write(smu->os_access, smu->rep, 0) < 0 ||
+	    smn_reg_write(smu->os_access, smu->msg, id) < 0)
+		return REP_TRANSPORT_ACCESS;
+	status = wait_for_response(smu, &response);
+	if (status != REP_MSG_OK)
+		return status;
+	DBG("SMU response to 0x%x: 0x%x\n", id, response);
+	if (response != REP_MSG_OK || !read_args)
+		return response;
+
+	for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+		if (smn_reg_read(smu->os_access, smu->arg_base + 4 * i, &words[i]) < 0)
+			return REP_TRANSPORT_ACCESS;
+	}
+	*args = (smu_service_args_t){words[0], words[1], words[2], words[3], words[4], words[5]};
+	return REP_MSG_OK;
+}
+
+uint32_t smu_service_req(smu_t smu, uint32_t id, smu_service_args_t *args)
+{
+	return request(smu, id, args, false, true);
+}
+
+uint32_t smu_service_set(smu_t smu, uint32_t id, uint32_t value)
+{
+	smu_service_args_t args = {value, 0, 0, 0, 0, 0};
+	return request(smu, id, &args, false, false);
+}
+
+smu_t get_smu(os_access_obj_t *obj, int smu_type, enum ryzen_family family, uint32_t *response)
+{
+	*response = REP_TRANSPORT_ACCESS;
+	if (smu_type != TYPE_MP1 && smu_type != TYPE_PSMU)
+		return NULL;
+	smu_t smu = malloc(sizeof(*smu));
+	if (!smu)
 		return NULL;
 
-	smu->os_access = obj;
+	struct mailbox mb = smu_type == TYPE_MP1 ? mp1_mailbox(family) : psmu_mailbox(family);
+	*smu = (struct _smu_t){obj, mb.msg, mb.rep, mb.args};
 
-	/* Fill SMU information */
-	switch(smu_type){
-		case TYPE_MP1:
-			switch (cpuid_get_family()) {
-			case FAM_REMBRANDT:
-			case FAM_VANGOGH:
-			case FAM_MENDOCINO:
-			case FAM_PHOENIX:
-			case FAM_HAWKPOINT:
-				smu->msg = MP1_C2PMSG_MESSAGE_ADDR_2;
-				smu->rep = MP1_C2PMSG_RESPONSE_ADDR_2;
-				smu->arg_base = MP1_C2PMSG_ARG_BASE_2;
-				break;
-			case FAM_KRACKANPOINT:
-			case FAM_STRIXPOINT:
-			case FAM_STRIXHALO:
-				smu->msg = MP1_C2PMSG_MESSAGE_ADDR_3;
-				smu->rep = MP1_C2PMSG_RESPONSE_ADDR_3;
-				smu->arg_base = MP1_C2PMSG_ARG_BASE_3;
-				break;
-			case FAM_DRAGONRANGE:
-			case FAM_FIRERANGE:
-				smu->msg = MP1_C2PMSG_MESSAGE_ADDR_4;
-				smu->rep = MP1_C2PMSG_RESPONSE_ADDR_4;
-				smu->arg_base = MP1_C2PMSG_ARG_BASE_4;
-				break;
-			default:
-				smu->msg = MP1_C2PMSG_MESSAGE_ADDR_1;
-				smu->rep = MP1_C2PMSG_RESPONSE_ADDR_1;
-				smu->arg_base = MP1_C2PMSG_ARG_BASE_1;
-				break;
-			}
-			break;
-		case TYPE_PSMU:
-			switch (cpuid_get_family()) {
-			case FAM_DRAGONRANGE:
-			case FAM_FIRERANGE:
-				smu->msg = PSMU_C2PMSG_MESSAGE_ADDR_2;
-				smu->rep = PSMU_C2PMSG_RESPONSE_ADDR_2;
-				smu->arg_base = PSMU_C2PMSG_ARG_BASE_2;
-				break;
-			default:
-				smu->msg = PSMU_C2PMSG_MESSAGE_ADDR_1;
-				smu->rep = PSMU_C2PMSG_RESPONSE_ADDR_1;
-				smu->arg_base = PSMU_C2PMSG_ARG_BASE_1;
-				break;
-			}
-			break;
-		default:
-			DBG("Failed to get SMU, unknown SMU_TYPE: %i\n", smu_type);
-			goto err;
-			break;
-	}
-
-	if(smu_service_test(smu)){
+	smu_service_args_t test = {0x47, 0, 0, 0, 0, 0};
+	*response = request(smu, SMU_TEST_MSG, &test, true, false);
+	if (*response == REP_MSG_OK)
 		return smu;
-	} else {
-		DBG("Failed to get SMU, SMU_TYPE: %i\n", smu_type);
-		goto err;
-	}
-err:
 	free(smu);
 	return NULL;
 }

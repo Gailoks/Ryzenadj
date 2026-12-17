@@ -32,6 +32,8 @@ enum SMU_TYPE{
 #define REP_MSG_UnknownCmd            0xFE
 #define REP_MSG_CmdRejectedPrereq     0xFD
 #define REP_MSG_CmdRejectedBusy       0xFC
+#define REP_TRANSPORT_TIMEOUT         UINT32_C(0x100)
+#define REP_TRANSPORT_ACCESS          UINT32_C(0x101)
 
 typedef struct _smu_service_args_t {
 		uint32_t arg0;
@@ -46,11 +48,16 @@ typedef struct {
 #ifdef _WIN32
 	uint32_t pci_address;
 	HINSTANCE inpoutDll;
+	void *table_map;
+	HANDLE physical_memory_handle;
+	BOOL (__stdcall *unmap)(HANDLE, uintptr_t);
 #else
+	bool using_smu_driver;
 	union {
 		struct {
 			struct pci_access *pci_acc;
 			struct pci_dev *pci_dev;
+			void *table_map;
 		} mem;
 		struct {
 			int smn_fd;
@@ -71,12 +78,11 @@ typedef struct _smu_t {
 os_access_obj_t *init_os_access_obj();
 int init_mem_obj(os_access_obj_t *os_access, uintptr_t physAddr);
 int copy_pm_table(const os_access_obj_t *obj, void *buffer, size_t size);
-int compare_pm_table(const void *buffer, size_t size);
 void free_os_access_obj(os_access_obj_t *obj);
 
-uint32_t smn_reg_read(const os_access_obj_t *obj, uint32_t addr);
-void smn_reg_write(const os_access_obj_t *obj, uint32_t addr, uint32_t data);
-bool is_using_smu_driver();
+int smn_reg_read(const os_access_obj_t *obj, uint32_t addr, uint32_t *data);
+int smn_reg_write(const os_access_obj_t *obj, uint32_t addr, uint32_t data);
+bool is_using_smu_driver(const os_access_obj_t *obj);
 
-smu_t get_smu(os_access_obj_t *obj, int smu_type);
 uint32_t smu_service_req(smu_t smu, uint32_t id, smu_service_args_t *args);
+uint32_t smu_service_set(smu_t smu, uint32_t id, uint32_t value);

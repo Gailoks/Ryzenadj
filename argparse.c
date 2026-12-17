@@ -10,6 +10,8 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
+#include <ctype.h>
+#include <limits.h>
 #include "argparse.h"
 
 #define OPT_UNSET 1
@@ -33,7 +35,7 @@ prefix_cmp(const char *str, const char *prefix)
 		}
 }
 
-static void
+static int
 argparse_error(struct argparse *self, const struct argparse_option *opt,
 			   const char *reason, int flags)
 {
@@ -43,22 +45,34 @@ argparse_error(struct argparse *self, const struct argparse_option *opt,
 	} else {
 		fprintf(stderr, "error: option `-%c` %s\n", opt->short_name, reason);
 	}
-	exit(1);
+	return -1;
+}
+
+static const char *option_value(struct argparse *self)
+{
+	if (self->optvalue) {
+		const char *value = self->optvalue;
+		self->optvalue = NULL;
+		return value;
+	}
+	if (self->argc <= 1)
+		return NULL;
+	self->argc--;
+	return *++self->argv;
 }
 
 static int
 argparse_getvalue(struct argparse *self, const struct argparse_option *opt,
 				  int flags)
 {
-	const char *s = NULL;
-	char buf[256];
-	buf[0] = 0;
-	char *pbuf = buf;
-
-	if (!opt->value)
-		goto skipped;
+	const char *value;
+	char *end;
 	switch (opt->type) {
 	case ARGPARSE_OPT_BOOLEAN:
+		if ((flags & OPT_LONG) && self->optvalue)
+			return argparse_error(self, opt, "does not take a value", flags);
+		if (!opt->value)
+			break;
 		if (flags & OPT_UNSET) {
 			*(int *)opt->value = *(int *)opt->value - 1;
 		} else {
@@ -69,6 +83,8 @@ argparse_getvalue(struct argparse *self, const struct argparse_option *opt,
 		}
 		break;
 	case ARGPARSE_OPT_BIT:
+		if ((flags & OPT_LONG) && self->optvalue)
+			return argparse_error(self, opt, "does not take a value", flags);
 		if (flags & OPT_UNSET) {
 			*(int *)opt->value &= ~opt->data;
 		} else {
@@ -76,87 +92,52 @@ argparse_getvalue(struct argparse *self, const struct argparse_option *opt,
 		}
 		break;
 	case ARGPARSE_OPT_STRING:
-		if (self->optvalue) {
-			*(const char **)opt->value = self->optvalue;
-			self->optvalue             = NULL;
-		} else if (self->argc > 1) {
-			self->argc--;
-			*(const char **)opt->value = *++self->argv;
-		} else {
-			argparse_error(self, opt, "requires a value", flags);
-		}
+		value = option_value(self);
+		if (!value)
+			return argparse_error(self, opt, "requires a value", flags);
+		*(const char **)opt->value = value;
 		break;
-	case ARGPARSE_OPT_INTEGER:
+	case ARGPARSE_OPT_INTEGER: {
+		value = option_value(self);
+		if (!value)
+			return argparse_error(self, opt, "requires a value", flags);
 		errno = 0;
-		if (self->optvalue) {
-			*(int *)opt->value = strtol(self->optvalue, (char **)&s, 0);
-			self->optvalue     = NULL;
-		} else if (self->argc > 1) {
-			self->argc--;
-			*(int *)opt->value = strtol(*++self->argv, (char **)&s, 0);
-		} else {
-			argparse_error(self, opt, "requires a value", flags);
-		}
-		if (errno){
-			#ifdef _WIN32
-			strerror_s(buf, sizeof(buf), errno);
-			#else
-			strerror_r(errno, buf, sizeof(buf));
-			#endif
-			argparse_error(self, opt, pbuf, flags);
-		}
-		if (s[0] != '\0')
-			argparse_error(self, opt, "expects an integer value", flags);
+		long parsed = strtol(value, &end, 0);
+		if (errno || end == value || *end || parsed < INT_MIN || parsed > INT_MAX)
+			return argparse_error(self, opt, "expects an integer value in range", flags);
+		*(int *)opt->value = (int)parsed;
 		break;
-	case ARGPARSE_OPT_U32:
+	}
+	case ARGPARSE_OPT_U32: {
+		value = option_value(self);
+		if (!value)
+			return argparse_error(self, opt, "requires a value", flags);
+		const char *reason = opt->flags & OPT_SIGNED_WORD ?
+			"expects a signed or unsigned 32-bit integer" : "expects an unsigned 32-bit integer";
+		if (isspace((unsigned char)*value) || (*value == '-' && !(opt->flags & OPT_SIGNED_WORD)))
+			return argparse_error(self, opt, reason, flags);
 		errno = 0;
-		if (self->optvalue) {
-			*(uint32_t *)opt->value = strtoul(self->optvalue, (char **)&s, 0);
-			self->optvalue     = NULL;
-		} else if (self->argc > 1) {
-			self->argc--;
-			*(uint32_t *)opt->value = strtoul(*++self->argv, (char **)&s, 0);
-		} else {
-			argparse_error(self, opt, "requires a value", flags);
-		}
-		if (errno){
-			#ifdef _WIN32
-			strerror_s(buf, sizeof(buf), errno);
-			#else
-			strerror_r(errno, buf, sizeof(buf));
-			#endif
-			argparse_error(self, opt, pbuf, flags);
-		}
-		if (s[0] != '\0')
-			argparse_error(self, opt, "expects an unsigned 32-bit integer value", flags);
+		long long parsed = strtoll(value, &end, 0);
+		if (errno || end == value || *end || parsed < INT32_MIN || parsed > UINT32_MAX)
+			return argparse_error(self, opt, reason, flags);
+		*(struct argparse_u32 *)opt->value = (struct argparse_u32){(uint32_t)parsed, true};
 		break;
-	case ARGPARSE_OPT_FLOAT:
+	}
+	case ARGPARSE_OPT_FLOAT: {
+		value = option_value(self);
+		if (!value)
+			return argparse_error(self, opt, "requires a value", flags);
 		errno = 0;
-		if (self->optvalue) {
-			*(float *)opt->value = strtof(self->optvalue, (char **)&s);
-			self->optvalue       = NULL;
-		} else if (self->argc > 1) {
-			self->argc--;
-			*(float *)opt->value = strtof(*++self->argv, (char **)&s);
-		} else {
-			argparse_error(self, opt, "requires a value", flags);
-		}
-		if (errno){
-			#ifdef _WIN32
-			strerror_s(buf, sizeof(buf), errno);
-			#else
-			strerror_r(errno, buf, sizeof(buf));
-			#endif
-			argparse_error(self, opt, pbuf, flags);
-		}
-		if (s[0] != '\0')
-			argparse_error(self, opt, "expects a numerical value", flags);
+		float parsed = strtof(value, &end);
+		if (errno || end == value || *end)
+			return argparse_error(self, opt, "expects a numerical value", flags);
+		*(float *)opt->value = parsed;
 		break;
+	}
 	default:
 		assert(0);
 	}
 
-skipped:
 	if (opt->callback) {
 		return opt->callback(self, opt);
 	}
@@ -266,8 +247,7 @@ argparse_parse(struct argparse *self, int argc, const char **argv)
 
 	argparse_options_check(self->options);
 	if(!self->argc) {
-		argparse_usage(self);
-		exit(1);
+		return -1;
 	}
 
 	for (; self->argc; self->argc--, self->argv++) {
@@ -286,24 +266,20 @@ argparse_parse(struct argparse *self, int argc, const char **argv)
 		// short option
 		if (arg[1] != '-') {
 			self->optvalue = arg + 1;
-			switch (argparse_short_opt(self, self->options)) {
-			case -1:
-				break;
-			case -2:
-				goto unknown;
-			}
-			while (self->optvalue) {
+			do {
 				switch (argparse_short_opt(self, self->options)) {
 				case -1:
-					break;
+					return -1;
 				case -2:
 					goto unknown;
 				}
-			}
+			} while (self->optvalue);
 			continue;
 		}
 		// if '--' presents
 		if (!arg[2]) {
+			if (self->argc > 1 && (self->flags & ARGPARSE_NON_OPTION_IS_INVALID))
+				goto unknown;
 			self->argc--;
 			self->argv++;
 			break;
@@ -311,7 +287,7 @@ argparse_parse(struct argparse *self, int argc, const char **argv)
 		// long option
 		switch (argparse_long_opt(self, self->options)) {
 		case -1:
-			break;
+			return -1;
 		case -2:
 			goto unknown;
 		}
@@ -319,8 +295,7 @@ argparse_parse(struct argparse *self, int argc, const char **argv)
 
 unknown:
 		fprintf(stderr, "error: unknown option `%s`\n", self->argv[0]);
-		argparse_usage(self);
-		exit(1);
+		return -1;
 	}
 
 end:

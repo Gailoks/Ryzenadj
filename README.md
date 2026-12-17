@@ -1,210 +1,89 @@
-# RyzenAdj
-Adjust power management settings for Ryzen Mobile Processors.
+# RyzenAdj-HawkPoint
 
-[![Build Status](https://travis-ci.org/FlyGoat/RyzenAdj.svg?branch=master)](https://travis-ci.org/FlyGoat/RyzenAdj)
+Experimental RyzenAdj fork with telemetry and power-limit readback verified
+on the AMD Ryzen 7 260 in the ASUS Vivobook S14 M3407HA. Based on
+[FlyGoat/RyzenAdj](https://github.com/FlyGoat/RyzenAdj) commit `44438e1`.
+The upstream license and attribution are retained; see [notices](NOTICE.md).
 
-Based on: [FlyGoat/ryzen_nb_smu](https://github.com/flygoat/ryzen_nb_smu)
+The validated environment is Linux with PM table `0x004C0009` (2816 bytes).
+See [Compatibility](COMPATIBILITY.md) for the scope of testing.
 
-RyzenAdjUI_WPF by "JustSkill" is no longer maintained, for GUI please see  [Universal x86 Tuning Utility](https://github.com/JamesCJ60/Universal-x86-Tuning-Utility) or [ryzen-controller-team/ryzen-controller](https://gitlab.com/ryzen-controller-team/ryzen-controller/).
+Compared with upstream, this fork corrects the Hawk Point Slow PPT time and
+per-core fields, validates complete PM snapshots, bounds mailbox response
+waits, and reports setting acknowledgments and readback separately. The
+[known limitations](KNOWN_ISSUES.md) include the observed 30 s Slow PPT
+time ceiling and unconfirmed STAPM-time readback.
 
-## Usage
-The command line interface is identical on both Windows and Unix-Like OS.
+## Build and install
 
-You should run it with Administrator on Windows or root on Linux.
-
-You can write a shell script or bat to do it automatically.
-
-```
-$./ryzenadj -h
-Usage: ryzenadj [options]
-
- Ryzen Power Management adjust tool.
-
-    -h, --help                            show this help message and exit
-
-Options
-    -i, --info                            Show information and most important power metrics after adjustment
-    --dump-table                          Show whole power metric table before and after adjustment
-
-Settings
-    -a, --stapm-limit=<u32>               Sustained Power Limit         - STAPM LIMIT (mW)
-    -b, --fast-limit=<u32>                Actual Power Limit            - PPT LIMIT FAST (mW)
-    -c, --slow-limit=<u32>                Average Power Limit           - PPT LIMIT SLOW (mW)
-    -d, --slow-time=<u32>                 Slow PPT Constant Time (s)
-    -e, --stapm-time=<u32>                STAPM constant time (s)
-    -f, --tctl-temp=<u32>                 Tctl Temperature Limit (degree C)
-    -g, --vrm-current=<u32>               VRM Current Limit             - TDC LIMIT VDD (mA)
-    -j, --vrmsoc-current=<u32>            VRM SoC Current Limit         - TDC LIMIT SoC (mA)
-    -k, --vrmmax-current=<u32>            VRM Maximum Current Limit     - EDC LIMIT VDD (mA)
-    -l, --vrmsocmax-current=<u32>         VRM SoC Maximum Current Limit - EDC LIMIT SoC (mA)
-    -m, --psi0-current=<u32>              PSI0 VDD Current Limit (mA)
-    -n, --psi0soc-current=<u32>           PSI0 SoC Current Limit (mA)
-    -o, --max-socclk-frequency=<u32>      Maximum SoC Clock Frequency (MHz)
-    -p, --min-socclk-frequency=<u32>      Minimum SoC Clock Frequency (MHz)
-    -q, --max-fclk-frequency=<u32>        Maximum Transmission (CPU-GPU) Frequency (MHz)
-    -r, --min-fclk-frequency=<u32>        Minimum Transmission (CPU-GPU) Frequency (MHz)
-    -s, --max-vcn=<u32>                   Maximum Video Core Next (VCE - Video Coding Engine) (MHz)
-    -t, --min-vcn=<u32>                   Minimum Video Core Next (VCE - Video Coding Engine) (MHz)
-    -u, --max-lclk=<u32>                  Maximum Data Launch Clock (MHz)
-    -v, --min-lclk=<u32>                  Minimum Data Launch Clock (MHz)
-    -w, --max-gfxclk=<u32>                Maximum GFX Clock (MHz)
-    -x, --min-gfxclk=<u32>                Minimum GFX Clock (MHz)
-    -y, --prochot-deassertion-ramp=<u32>  Ramp Time After Prochot is Deasserted: limit power based on value, higher values does apply tighter limits after prochot is over
-    --apu-skin-temp=<u32>                 APU Skin Temperature Limit    - STT LIMIT APU (degree C)
-    --dgpu-skin-temp=<u32>                dGPU Skin Temperature Limit   - STT LIMIT dGPU (degree C)
-    --apu-slow-limit=<u32>                APU PPT Slow Power limit for A+A dGPU platform - PPT LIMIT APU (mW)
-    --skin-temp-limit=<u32>               Skin Temperature Power Limit (mW)
-    --power-saving                        Hidden options to improve power efficiency (is set when AC unplugged): behavior depends on CPU generation, Device and Manufacture
-    --max-performance                     Hidden options to improve performance (is set when AC plugged in): behavior depends on CPU generation, Device and Manufacture
-```
-
-### Demo
-If I'm going to set all the Power Limit to 45W, and Tctl to 90 °C,
-then the command line should be:
-
-    ./ryzenadj --stapm-limit=45000 --fast-limit=45000 --slow-limit=45000 --tctl-temp=90
-
-### Documentation
-- [Supported Models](https://github.com/FlyGoat/RyzenAdj/wiki/Supported-Models)
-- [Renoir Tuning Guide](https://github.com/FlyGoat/RyzenAdj/wiki/Renoir-Tuning-Guide)
-- [Options](https://github.com/FlyGoat/RyzenAdj/wiki/Options)
-- [FAQ](https://github.com/FlyGoat/RyzenAdj/wiki/FAQ)
-
-## Installation
-
-You don't need to install RyzenAdj because it does not need configuration, everything is set via arguments
-However, some settings could get overwritten by power management features of your device, and you need to regularly set your values again.
-
-We did provide some examples for automation. And these require configuration during installation.
-
-### Linux Installation
-
-Because it is very easy to build the latest version of RyzenAdj on Linux, we don't provide precompiled packages for distributions.
-Just follow the build instructions below and you are ready to use it.
-
-### Windows Installation
-
-Before you start installing anything, it is highly recommended getting familiar with RyzenAdj to find out what can be done on your device.
-Use the CLI `ryzenadj.exe` to test the support of your device and to benchmark the effects of each setting.
-If your values don't stay persistent you may want to consider installing our example script for automation.
-
-1. Prepare your favorite RyzenAdj arguments
-1. Copy the content of your RyzenAdj folder to the final destination
-1. Put your configuration into `readjustService.ps1` and test it as administrator until everything works as expected
-1. Install `readjustService.ps1` as Task for Windows Task Scheduler by running `installServiceTask.bat`
-
-Deinstallation of the Task can be done via `uninstallServiceTask.bat`
-
-Over Windows Task Scheduler you can check if it is running. It is called `RyzenAdj` below `AMD` folder.
-Or just run
-
-    SCHTASKS /query /TN "AMD\RyzenAdj"
-
-## Build
-
-### Build Requirements
-
-Building this tool requires C & C++ compilers as well as **cmake**.
-
-### Linux
-
-RyzenAdj needs elevated access to the NB config space. This can be achieved by using either one of
-these two methods:
-
-* Using libpci and exposing `/dev/mem`
-* Using the ryzen\_smu kernel module
-
-RyzenAdj will try ryzen\_smu first, and then fallback to /dev/mem, if no compatible smu driver is found.
-The minimum supported version of ryzen_smu is 0.1.7
-If no backend is available, RyzenAdj will fail initialization.
-
-_**Please note that `/dev/mem` access may be restricted, for security reasons, in your kernel config**_
-
-Please make sure that you have libpci dependency before compiling.
-
-On Debian-based distros this is covered by installing **pcilib-dev** package:
-
-    sudo apt install build-essential cmake libpci-dev
-
-On Fedora:
-
-    sudo dnf install cmake gcc-c++ pciutils-devel
-
-On Arch:
-
-    sudo pacman -S base-devel pciutils cmake
-
-
-On OpenSUSE Tumbleweed:
-
-    sudo zypper in cmake gcc14-c++ pciutils-devel
-
-You may need to add the `iomem=relaxed` param to your kernel params on Tumbleweed, or [you may run into errors at runtime](https://github.com/FlyGoat/RyzenAdj/issues/241).
-
-If your Distribution is not supported, try finding the packages or use [Distrobox](https://github.com/89luca89/distrobox) or [Toolbox](https://docs.fedoraproject.org/en-US/fedora-silverblue/toolbox/) instead.
-
-The simplest way to build it:
-
-    git clone https://github.com/FlyGoat/RyzenAdj.git
-    cd RyzenAdj
-    rm -r win32
-    mkdir build && cd build
-    cmake -DCMAKE_BUILD_TYPE=Release ..
-    make
-    if [ -d ~/.local/bin ]; then ln -s $(readlink -f ryzenadj) ~/.local/bin/ryzenadj && echo "symlinked to ~/.local/bin/ryzenadj"; fi
-    if [ -d ~/.bin ]; then ln -s $(readlink -f ryzenadj) ~/.bin/ryzenadj && echo "symlinked to ~/.bin/ryzenadj"; fi
-
-#### Ryzen\_smu
-
-To let RyzenAdj use ryzen\_smu module, you have to install it first, it is not part of the linux kernel.
-
-On Fedora:
+On Linux, install CMake, a C compiler, `pkg-config`, and the libpci development
+files. On Arch/CachyOS the user-space packages are `cmake`, `base-devel`, and
+`pciutils`. The recommended transport on a recent kernel is the separate
+[amkillam/ryzen_smu](https://github.com/amkillam/ryzen_smu) out-of-tree module:
+follow that project's install instructions, with headers matching your running
+kernel when building the module. RyzenAdj does not install it. Check that
+`/sys/kernel/ryzen_smu_drv/pm_table` and `smn` are available before using this
+transport. Other transports have separate platform and access requirements.
 
 ```sh
-sudo dnf install cmake gcc gcc-c++ dkms openssl
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+sudo cmake --install build
 ```
 
-Clone and install ryzen\_smu:
+The Windows source is retained. To build it, supply your own matching
+WinRing0 import library with `-DWINRING0_LIBRARY=<absolute-path-to-64-bit-import-library>`.
+The external WinRing0 and InpOut runtime files are required for their
+respective backends. They are excluded from this source release; Windows
+runtime has not been validated for it.
+
+## CLI
 
 ```sh
-git clone https://github.com/amkillam/ryzen_smu # Active fork of the original module
-(cd ryzen_smu/ && sudo make dkms-install)
+sudo /usr/local/bin/ryzenadj -i
+sudo /usr/local/bin/ryzenadj --json -i
+sudo /usr/local/bin/ryzenadj --json --slow-limit=20000
 ```
 
-If you are using secure boot, you have to enroll the UEFI keys which dkms has generated on its first
-run. These have to be added to your machines UEFI key database. This can be done with following
-command, which will ask you to set a password. This password is only needed _one single time_ later
-in the MOK manager.
+The last example requests 20 W. PPT arguments are in mW, time in seconds and
+Tctl in °C. Run `ryzenadj --help` for the full interface. Legacy text mode
+retains the success line for SMU acceptance; scripts should use the exit code
+and JSON to distinguish acceptance from confirmed readback.
 
-```sh
-sudo mokutil --import /var/lib/dkms/mok.pub
-```
+### Machine interface (JSON schema 1)
 
-Restart your system. This will boot into the MOK manager. Choose `Enroll MOK`, enter your password
-and then reboot.
-[Here](https://github.com/dell/dkms/blob/f7f526c145ecc01fb4ac4eab3009b1879b14ced4/README.md#secure-boot)
-are some screenshots describing the process.
+`-J` or `--json` emits one object on stdout; diagnostics are on stderr.
+`-i` may be combined with it, including alongside settings. `--dump-table`
+and `--help` are text-only and conflict with JSON. A usage or initialization
+error still yields a JSON object when JSON was requested.
 
-The module is now loaded and visible via dmesg. It will show a message about the kernel being
-tainted, but this just means it loaded a (potentially proprietary) binary blob.
+| Field | Semantics |
+|---|---|
+| `json_schema_version`, `library_version`, `process_id` | Schema number, base library version, and PID |
+| `exit_code`, `error` | Process exit code and top-level usage/initialization error (`null` otherwise) |
+| `cpu_family`, `bios_if_version`, `pm_table_version`, `pm_table_size` | CPU/SMU metadata, as available; version is hexadecimal text, size in bytes |
+| `bios_if_api_rc` | BIOS Interface Version query result: `0` for success, a negative `ADJ_ERR_*` on failure, or `null` when unattempted. A failed query leaves `bios_if_version` at `null` and contributes to the process exit code. |
+| `table_refresh` | `status`: `current`, `stale` (a prior valid snapshot exists), `unavailable`, or `not_requested`. `api_rc` gives the refresh result or `null` when not attempted. `schema_known` is boolean for a current table; otherwise `null`. |
+| `telemetry`, `units` | Values keyed by name, with a parallel map of units. A missing field, unknown schema, or failed refresh yields `null`, never a cached value or a non-finite number. |
+| `per_core`, `per_core_units` | Decoded slots on the known Hawk Point schema, with indices and units; `[]` if layout was not validated. This array is not a generic physical topology API. |
+| `settings` | One result for each selected setting in application order: `name`, `parameter`, normalized `requested` and `unit`, `raw_requested` and `raw_unit`, `smu_response`, `api_rc`, `readback`, and `status`. Toggle commands have `requested: true` and no numeric unit/input. A missing readback is `null`. |
 
-Build and install RyzenAdj:
+`--slow-limit=12555` is sent as `12555` mW and reported as `12.555` W.
+For Curve Optimizer, the raw request is the unsigned representation of the
+32-bit word, including for a negative input. Output after initialization
+failure can list requested settings as `NOT_ATTEMPTED`.
 
-```sh
-git clone https://github.com/FlyGoat/RyzenAdj
-cd RyzenAdj
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-make -C build -j"$(nproc)"
-sudo cp -v build/ryzenadj /usr/local/bin/
-```
+See [SMU commands and exit codes](SMU_COMMANDS.md) for partial success and
+verification semantics.
 
-### Windows
+## Validation
 
-It can be built by Visual Studio + MSVC automatically, or Clang + Nmake in command line.
-However, as for now, MingW-gcc can't be used to compile for some reason.
+See [Validation](VALIDATION.md) to run hardware-free tests and
+[Research](RESEARCH.md) for hardware evidence. Release results are tracked
+in [Release status](RELEASE-STATUS.md). The fork provides the RyzenAdj CLI
+and library, with no bundled system power policy.
 
-Required dll is included in ./win32 of source tree. Please put the dll
-library and sys driver in the same folder with ryzenadj.exe.
-
-We don't recommend you to build by yourself on Windows since the environment configuration
-is very complicated. If you would like to use ryzenadj functions in your program, see libryzenadj.
+For API users, `get_bios_if_ver_checked()` reports the query error separately
+from the version; the legacy `get_bios_if_ver()` still returns `0` if unknown.
+The [PM table registry](validation/hawkpoint/pm-table-4c0009.json) records
+the evidence behind known offsets for this laptop.

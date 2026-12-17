@@ -1,6 +1,7 @@
 import os, sys, time
 from ctypes import *
 from shutil import copyfile
+from shutil import get_terminal_size
 
 lib_path = os.path.dirname(os.path.abspath(__file__))
 os.chdir(lib_path)
@@ -21,39 +22,55 @@ else:
 
 # define ctype mappings for types which can not be mapped automatically
 lib.init_ryzenadj.restype = c_void_p
+lib.cleanup_ryzenadj.argtypes = [c_void_p]
+lib.cleanup_ryzenadj.restype = None
 lib.get_table_ver.argtypes = [c_void_p]
+lib.get_table_ver.restype = c_uint32
 lib.get_table_size.argtypes = [c_void_p]
+lib.get_table_size.restype = c_size_t
 lib.get_table_values.restype = POINTER(c_float)
 lib.get_table_values.argtypes = [c_void_p]
 lib.refresh_table.argtypes = [c_void_p]
+lib.refresh_table.restype = c_int
 
-ry = lib.init_ryzenadj()
 
-if not ry:
-    sys.exit("RyzenAdj could not get initialized")
+def read_snapshot():
+    ry = lib.init_ryzenadj()
+    if not ry:
+        raise RuntimeError("RyzenAdj initialization failed (permissions, driver or SMU busy)")
+    try:
+        rc = lib.refresh_table(ry)
+        if rc:
+            raise RuntimeError(f"refresh_table returned {rc}")
+        size = lib.get_table_size(ry)
+        table = lib.get_table_values(ry)
+        if not size or size % 4 or not table:
+            raise RuntimeError("invalid PM table")
+        return lib.get_table_ver(ry), table[:size // 4]
+    finally:
+        lib.cleanup_ryzenadj(ry)
 
-print("pmtable version: {:x}".format(lib.get_table_ver(ry)))
 
-input("Press any key to show all pmtable values...")
-
-pmtable_size = lib.get_table_size(ry) // 4
-pmtable = lib.get_table_values(ry)
-
-while True:
-    lib.refresh_table(ry)
-    columns, lines = os.get_terminal_size()
-    table_columns = columns // 16 # 16 chars per table entry
+def display(version, table):
+    columns, lines = get_terminal_size()
+    width = max(1, columns // 16)
     os.system('cls' if sys.platform == 'win32' else 'clear')
-    table_rows = 0
-    for index in (range(pmtable_size)):
-        sys.stdout.write("{:3d}:{:8.2f}\t".format(index, pmtable[index]))
-        if index % table_columns == table_columns - 1: 
-            sys.stdout.write('\n')
-            table_rows += 1
-            if table_rows >= lines - 1:
-                sys.stdout.write('{:d} More entries ...'.format(pmtable_size - 1 - index))
-                break
-    
-    if index % table_columns != table_columns - 1: sys.stdout.write('\n')
-    sys.stdout.flush()
-    time.sleep(1)
+    print(f"PM table version: {version:08x}")
+    visible = max(1, lines - 2) * width
+    for index in range(0, min(visible, len(table)), width):
+        print("\t".join(f"{i:3d}:{table[i]:8.2f}"
+                        for i in range(index, min(len(table), index + width))))
+    if len(table) > visible:
+        print(f"{len(table) - visible:d} more entries ...")
+
+
+if __name__ == "__main__":
+    try:
+        while True:
+            try:
+                display(*read_snapshot())
+            except RuntimeError as exc:
+                print(f"PM table unavailable: {exc}", file=sys.stderr)
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass

@@ -1,4 +1,8 @@
-import os, sys, time
+"""One-shot API example for Hawk Point table 0x004C0009: lower Fast PPT."""
+
+from argparse import ArgumentParser
+import math
+import os, sys
 from ctypes import *
 from shutil import copyfile
 
@@ -21,50 +25,58 @@ else:
 
 # define ctype mappings for types which can not be mapped automatically
 lib.init_ryzenadj.restype = c_void_p
+lib.cleanup_ryzenadj.argtypes = [c_void_p]
+lib.cleanup_ryzenadj.restype = None
 lib.refresh_table.argtypes = [c_void_p]
+lib.refresh_table.restype = c_int
 lib.get_fast_limit.restype = c_float
 lib.get_fast_limit.argtypes = [c_void_p]
+lib.get_table_ver.argtypes = [c_void_p]
+lib.get_table_ver.restype = c_uint32
+lib.set_fast_limit.argtypes = [c_void_p, c_uint32]
+lib.set_fast_limit.restype = c_int
 
-ry = lib.init_ryzenadj()
+def read_limit(ry):
+    rc = lib.refresh_table(ry)
+    if rc:
+        raise RuntimeError(f"refresh_table returned {rc}")
+    if lib.get_table_ver(ry) != 0x004C0009:
+        raise RuntimeError("unsupported PM table for this example")
+    value = lib.get_fast_limit(ry)
+    if not math.isfinite(value) or value <= 0:
+        raise RuntimeError("Fast PPT is unavailable for this CPU/table")
+    return value
 
-if not ry:
-    sys.exit("RyzenAdj could not get initialized")
 
-error_messages = {
-    -1: "{:s} is not supported on this family\n",
-    -3: "{:s} is not supported on this SMU\n",
-    -4: "{:s} is rejected by SMU\n"
-}
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("fast_limit_mw", type=int, help="requested ceiling in milliwatts")
+    raw = parser.parse_args().fast_limit_mw
+    if not 0 < raw <= 0xffffffff:
+        parser.error("the Fast PPT ceiling must be a positive 32-bit integer")
+    target = raw / 1000
+    encoded = {c_float(target).value, c_float(c_float(raw).value * c_float(0.001).value).value}
+    ry = lib.init_ryzenadj()
+    if not ry:
+        raise RuntimeError("RyzenAdj initialization failed (permissions, driver or SMU busy)")
+    try:
+        before = read_limit(ry)
+        if before <= target or before in encoded:
+            print(f"Fast PPT already at or below {target:g} W ({before:g} W)")
+            return
+        rc = lib.set_fast_limit(ry, raw)
+        if rc:
+            raise RuntimeError(f"set_fast_limit returned {rc}")
+        after = read_limit(ry)
+        if after not in encoded:
+            raise RuntimeError(f"requested {target:g} W but read {after:g} W")
+        print(f"Fast PPT changed from {before:g} W to {after:g} W")
+    finally:
+        lib.cleanup_ryzenadj(ry)
 
-def adjust(field, value):
-    function_name = "set_" + field
-    adjust_func = lib.__getattr__(function_name)
-    adjust_func.argtypes = [c_void_p, c_ulong]
-    res = adjust_func(ry, value)
-    if res:
-        error = error_messages.get(res, "{:s} did fail with {:d}\n")
-        sys.stderr.write(error.format(function_name, res));
 
-def enable(field):
-    function_name = "set_" + field
-    adjust_func = lib.__getattr__(function_name)
-    adjust_func.argtypes = [c_void_p]
-    res = adjust_func(ry)
-    if res:
-        error = error_messages.get(res, "{:s} did fail with {:d}\n")
-        sys.stderr.write(error.format(function_name, res));
-
-print("Monitor if fast limit is not 35W")
-while True:
-    lib.refresh_table(ry)
-    limit = round(lib.get_fast_limit(ry))
-    if limit != 35:
-        print("reapply limits, because old limit was {:d}".format(limit))
-        adjust("fast_limit", 35000)
-        adjust("slow_limit", 22000)
-        adjust("slow_time", 30)
-        adjust("tctl_temp", 97)
-        adjust("apu_skin_temp_limit", 50)
-        adjust("vrmmax_current", 100000)
-        enable("max_performance")
-    time.sleep(3)
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as exc:
+        sys.exit(str(exc))

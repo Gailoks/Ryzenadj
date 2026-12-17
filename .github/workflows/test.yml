@@ -1,0 +1,38 @@
+name: Test
+
+# The CLI exercises the real API against a simulated SMN transport.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: ${{ matrix.compiler }} / ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        build: [Release, Debug, Sanitized]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpci-dev python3
+
+      - name: ASan and UBSan
+        if: matrix.build == 'Sanitized'
+        run: bash test/run_sanitizer.sh "${{ matrix.compiler }}"
+
+      - name: Build and test
+        if: matrix.build != 'Sanitized'
+        run: |
+          cmake -S . -B build-tests -DCMAKE_BUILD_TYPE="${{ matrix.build }}" \
+            -DCMAKE_C_COMPILER="${{ matrix.compiler }}" -DBUILD_TESTS=ON
+          cmake --build build-tests --parallel
+          ctest --test-dir build-tests --output-on-failure
